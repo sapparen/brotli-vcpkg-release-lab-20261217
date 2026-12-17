@@ -1,0 +1,118 @@
+name: Brotli vcpkg release-artifact lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Synthetic vcpkg tag variant
+        required: true
+        default: benign
+        type: choice
+        options:
+          - benign
+          - modified
+
+permissions:
+  contents: read
+
+jobs:
+  windows_build:
+    name: Windows build (synthetic vcpkg ${{ inputs.variant }})
+    runs-on: windows-latest
+    env:
+      VCPKG_ROOT: vcpkg
+      VCPKG_VERSION: ${{ inputs.variant == 'benign' && 'vcpkg-2022.11.14-benign' || 'vcpkg-2022.11.14-modified' }}
+      VCPKG_TARGET_TRIPLET: x64-windows-dynamic
+    steps:
+      - name: Checkout the synthetic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Download vcpkg from a mutable tag
+        shell: powershell
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/archive/refs/tags/${{ env.VCPKG_VERSION }}.zip" -OutFile "vcpkg.zip"
+
+      - name: Bootstrap vcpkg
+        shell: bash
+        run: |
+          set -x
+          unzip -q vcpkg.zip
+          rm -rf "${VCPKG_ROOT}"
+          mv "${GITHUB_REPOSITORY#*/}-${VCPKG_VERSION}" "${VCPKG_ROOT}"
+          "${VCPKG_ROOT}/bootstrap-vcpkg.sh"
+
+      - name: Configure
+        shell: bash
+        run: |
+          set -x
+          mkdir out
+          cmake -Bout -H. \
+            -DCMAKE_INSTALL_PREFIX="$(pwd)/prefix" \
+            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET}"
+
+      - name: Build
+        shell: bash
+        run: cmake --build out --config Release
+
+      - name: Install
+        shell: bash
+        run: |
+          set -x
+          cmake --build out --config Release --target install
+          cp LICENSE prefix/bin/LICENSE.brotli
+
+      - name: Package release zip
+        shell: powershell
+        run: |
+          Compress-Archive -Path prefix\bin\* -DestinationPath "brotli-${{ env.VCPKG_TARGET_TRIPLET }}-${{ inputs.variant }}.zip"
+
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-artifact-${{ inputs.variant }}
+          path: brotli-${{ env.VCPKG_TARGET_TRIPLET }}-${{ inputs.variant }}.zip
+          compression-level: 0
+
+  publish_release_assets:
+    name: Trusted publisher consumes the build artifact
+    needs: windows_build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout the synthetic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Download the build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-artifact-${{ inputs.variant }}
+          path: release_assets
+
+      - name: Inspect the artifact inside the privileged publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum release_assets/*.zip
+          mkdir extracted
+          unzip -q release_assets/*.zip -d extracted
+          cat extracted/release-marker.txt
+          marker="$(cat extracted/release-marker.txt)"
+          sha="$(sha256sum release_assets/*.zip | awk '{print $1}')"
+          printf '{"variant":"%s","marker":"%s","artifact_sha256":"%s","publisher":"trusted-consumer"}\n' \
+            "${{ inputs.variant }}" "$marker" "$sha" > publisher-observed.json
+
+      - name: Attest the release artifact
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: release_assets/*.zip
+
+      - name: Upload publisher observation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: publisher-observation-${{ inputs.variant }}
+          path: publisher-observed.json
+          compression-level: 0
