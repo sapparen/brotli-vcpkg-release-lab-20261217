@@ -33,13 +33,16 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/archive/refs/tags/${{ env.VCPKG_VERSION }}.zip" -OutFile "vcpkg.zip"
 
       - name: Bootstrap vcpkg
-        shell: bash
+        shell: powershell
         run: |
-          set -x
-          unzip -q vcpkg.zip
-          rm -rf "${VCPKG_ROOT}"
-          mv "${GITHUB_REPOSITORY#*/}-${VCPKG_VERSION}" "${VCPKG_ROOT}"
-          "${VCPKG_ROOT}/bootstrap-vcpkg.sh"
+          $ErrorActionPreference = "Stop"
+          Expand-Archive -Path "vcpkg.zip" -DestinationPath "." -Force
+          if (Test-Path $env:VCPKG_ROOT) {
+            Remove-Item -Recurse -Force $env:VCPKG_ROOT
+          }
+          $repoName = ($env:GITHUB_REPOSITORY -split "/")[-1]
+          Rename-Item -Path "$repoName-$env:VCPKG_VERSION" -NewName $env:VCPKG_ROOT
+          bash "$env:VCPKG_ROOT/bootstrap-vcpkg.sh"
 
       - name: Configure
         shell: bash
